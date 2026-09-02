@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+*/node_modules/
+
+# Environment variables & secrets
+.env
+.env.local
+.env.*.local
+*.env
+
+# Chroma vector database storage
+chroma_data/
+backend/chroma_data/
+
+# Temporary files & repos
+temp-repos/
+backend/temp-repos/
+
+# Build artifacts
+build/
+dist/
+.next/
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
