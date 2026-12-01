@@ -88,8 +88,8 @@ class GeminiEmbeddingFunction {
         if (!texts || texts.length === 0) return [];
 
         const embeddings = [];
-        // Gemini batchEmbedContents supports up to 100 requests per batch call
-        const SUB_BATCH_SIZE = 50;
+        // Keep sub-batches at 40 to stay safely under the 100 RPM free-tier limit on small/medium repos
+        const SUB_BATCH_SIZE = 40;
 
         for (let i = 0; i < texts.length; i += SUB_BATCH_SIZE) {
             const chunkTexts = texts.slice(i, i + SUB_BATCH_SIZE);
@@ -99,7 +99,7 @@ class GeminiEmbeddingFunction {
 
             let success = false;
             let retries = 0;
-            const maxRetries = 4;
+            const maxRetries = 6;
 
             while (!success && retries <= maxRetries) {
                 try {
@@ -111,7 +111,10 @@ class GeminiEmbeddingFunction {
                 } catch (err) {
                     retries++;
                     if (err.message && err.message.includes('429') && retries <= maxRetries) {
-                        const waitTime = retries * 5000;
+                        const match = err.message.match(/retry in ([\d.]+)s/i) || err.message.match(/"retryDelay"\s*:\s*"(\d+)s"/i);
+                        const waitTime = match
+                            ? Math.ceil( parseFloat(match[1]) ) * 1000 + 2000
+                            : Math.min(65000, retries * 15000);
                         console.warn(`[429 Rate Limit] Waiting ${waitTime / 1000}s before retrying batch...`);
                         await sleep(waitTime);
                     } else {
@@ -122,7 +125,7 @@ class GeminiEmbeddingFunction {
 
             // Small cooldown between batches to respect RPM
             if (i + SUB_BATCH_SIZE < texts.length) {
-                await sleep(1000);
+                await sleep(1500);
             }
         }
 
