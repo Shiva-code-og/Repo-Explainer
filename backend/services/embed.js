@@ -1,15 +1,21 @@
 require('dotenv').config();
 const { GoogleGenerativeAI } = require('@google/generative-ai');
-const { ChromaClient } = require('chromadb');
+const { ChromaClient, CloudClient } = require('chromadb');
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 const embedModel = genAI.getGenerativeModel({ model: 'gemini-embedding-001' });
 
-const chroma = new ChromaClient({
-    host: 'localhost',
-    port: 8000,
-    ssl: false
-});
+const chroma = process.env.CHROMA_API_KEY
+    ? new CloudClient({
+        apiKey: process.env.CHROMA_API_KEY,
+        tenant: process.env.CHROMA_TENANT,
+        database: process.env.CHROMA_DATABASE
+    })
+    : new ChromaClient({
+        host: process.env.CHROMA_HOST || 'localhost',
+        port: Number(process.env.CHROMA_PORT) || 8000,
+        ssl: process.env.CHROMA_SSL === 'true'
+    });
 
 // Helper for sleep/delay
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

@@ -1,14 +1,8 @@
 require('dotenv').config();
 const { GoogleGenerativeAI } = require('@google/generative-ai');
-const { ChromaClient } = require('chromadb');
-const { embeddingFunction } = require('./embed');
+const { embeddingFunction, chroma } = require('./embed');
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-const chroma = new ChromaClient({
-    host: 'localhost',
-    port: 8000,
-    ssl: false
-});
 
 async function queryRepo(collectionName, userQuestion, nResults = 3) {
     const collection = await chroma.getOrCreateCollection({
@@ -59,10 +53,9 @@ async function queryRepo(collectionName, userQuestion, nResults = 3) {
 You are a senior codebase explainer assistant. Answer the user's question based ONLY on the provided code excerpts below.
 
 Guidelines:
-1. Explain the logic clearly, accurately, and naturally in plain prose.
+1. Every claim or statement you make MUST cite the source file and line numbers (e.g. \`[file.js:10-25]\`).
 2. Mention the specific function/class names involved when explaining logic.
-3. Do not include inline citations like [file:line] in your answer text — just answer naturally in clear sentences. The source files and line ranges will be displayed separately in dedicated cards.
-4. If the answer cannot be determined from the excerpts, say "I don't have enough context from the codebase to answer that."
+3. If the answer cannot be determined from the excerpts, say "I don't have enough context from the codebase to answer that."
 
 Code Context:
 ${contextText}
@@ -70,7 +63,7 @@ ${contextText}
 Question:
 ${userQuestion}
 
-Answer:
+Answer with citations:
 `;
 
     const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
