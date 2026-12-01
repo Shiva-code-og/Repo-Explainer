@@ -11,11 +11,70 @@ const chroma = process.env.CHROMA_API_KEY
         tenant: process.env.CHROMA_TENANT,
         database: process.env.CHROMA_DATABASE
     })
-    : new ChromaClient({
-        host: process.env.CHROMA_HOST || 'localhost',
-        port: Number(process.env.CHROMA_PORT) || 8000,
-        ssl: process.env.CHROMA_SSL === 'true'
-    });
+    : process.env.CHROMA_HOST
+        ? new ChromaClient({
+            host: process.env.CHROMA_HOST,
+            port: Number(process.env.CHROMA_PORT) || 8000,
+            ssl: process.env.CHROMA_SSL === 'true'
+        })
+        : createInMemoryChromaClient();
+
+function cosineSimilarity(a, b) {
+    let dot = 0;
+    let normA = 0;
+    let normB = 0;
+    for (let i = 0; i < a.length; i++) {
+        dot += a[i] * b[i];
+        normA += a[i] * a[i];
+        normB += b[i] * b[i];
+    }
+    const denom = Math.sqrt(normA) * Math.sqrt(normB);
+    return denom === 0 ? 0 : dot / denom;
+}
+
+function createInMemoryChromaClient() {
+    console.log('No CHROMA_HOST or CHROMA_API_KEY set; using built-in in-memory vector store.');
+    const collections = new Map();
+
+    return {
+        async getOrCreateCollection({ name, embeddingFunction: ef }) {
+            if (!collections.has(name)) {
+                const records = new Map();
+                collections.set(name, {
+                    async add({ ids, documents, metadatas }) {
+                        const embeddings = await ef.generate(documents);
+                        for (let i = 0; i < ids.length; i++) {
+                            records.set(ids[i], {
+                                document: documents[i],
+                                metadata: metadatas[i],
+                                embedding: embeddings[i]
+                            });
+                        }
+                    },
+                    async query({ queryTexts, nResults = 3 }) {
+                        const queryEmbeddings = await ef.generate(queryTexts);
+                        const queryVec = queryEmbeddings[0];
+                        if (!queryVec || records.size === 0) {
+                            return { documents: [[]], metadatas: [[]] };
+                        }
+                        const scored = Array.from(records.values())
+                            .map(record => ({
+                                record,
+                                score: cosineSimilarity(queryVec, record.embedding)
+                            }))
+                            .sort((a, b) => b.score - a.score)
+                            .slice(0, nResults);
+                        return {
+                            documents: [scored.map(s => s.record.document)],
+                            metadatas: [scored.map(s => s.record.metadata)]
+                        };
+                    }
+                });
+            }
+            return collections.get(name);
+        }
+    };
+}
 
 // Helper for sleep/delay
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
