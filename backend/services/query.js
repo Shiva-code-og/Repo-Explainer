@@ -4,7 +4,7 @@ const { embeddingFunction, chroma } = require('./embed');
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 
-async function queryRepo(collectionName, userQuestion, nResults = 3) {
+async function queryRepo(collectionName, userQuestion, nResults = 8) {
     const collection = await chroma.getOrCreateCollection({
         name: collectionName,
         embeddingFunction: embeddingFunction
@@ -55,7 +55,7 @@ You are a senior codebase explainer assistant. Answer the user's question based 
 Guidelines:
 1. Every claim or statement you make MUST cite the source file and line numbers (e.g. \`[file.js:10-25]\`).
 2. Mention the specific function/class names involved when explaining logic.
-3. If the answer cannot be determined from the excerpts, say "I don't have enough context from the codebase to answer that."
+3. Use all available details from the excerpts (including file paths, repository structure, documentation, and code) to give the most helpful answer possible. Only say "I don't have enough context from the codebase to answer that." if none of the excerpts contain any relevant information at all.
 
 Code Context:
 ${contextText}

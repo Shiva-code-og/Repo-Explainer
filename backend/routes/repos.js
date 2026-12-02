@@ -57,7 +57,7 @@ router.post('/query', async (req, res) => {
 
     try {
         console.log(`Querying collection: ${repoId} with: "${question}"`);
-        const result = await queryRepo(repoId, question, 3);
+        const result = await queryRepo(repoId, question, 8);
 
         return res.json({
             success: true,
