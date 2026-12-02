@@ -1,13 +1,15 @@
 const express = require('express');
 const router = express.Router();
 const { ingestRepo } = require('../services/ingest');
-const { storeChunks } = require('../services/embed');
+const { storeChunks, getCollectionCount } = require('../services/embed');
 const { queryRepo } = require('../services/query');
 
 // Helper to create a valid, consistent Chroma collection name from a repo URL
 function getCollectionName(repoUrl) {
+    // Normalize trailing slashes and .git suffix so cache hits work consistently
+    const normalized = repoUrl.trim().replace(/\/+$/, '').replace(/\.git$/i, '');
     // Chroma collection names must be alphanumeric and 3-63 chars
-    const sanitized = repoUrl
+    const sanitized = normalized
         .replace(/https?:\/\/(www\.)?github\.com\//, '')
         .replace(/[^a-zA-Z0-9]/g, '_')
         .slice(0, 60);
@@ -16,7 +18,7 @@ function getCollectionName(repoUrl) {
 
 // 1. Ingest Route
 router.post('/ingest', async (req, res) => {
-    const { repoUrl } = req.body;
+    const { repoUrl, forceRefresh } = req.body;
 
     if (!repoUrl) {
         return res.status(400).json({ error: 'repoUrl is required' });
@@ -24,6 +26,20 @@ router.post('/ingest', async (req, res) => {
 
     try {
         const collectionName = getCollectionName(repoUrl);
+
+        if (!forceRefresh) {
+            const cachedCount = await getCollectionCount(collectionName);
+            if (cachedCount > 0) {
+                console.log(`Cache hit for ${repoUrl} (${collectionName}, ${cachedCount} chunks)`);
+                return res.json({
+                    success: true,
+                    cached: true,
+                    message: 'Repository loaded from cache.',
+                    repoId: collectionName,
+                    totalChunks: cachedCount
+                });
+            }
+        }
 
         console.log(`Starting ingestion for: ${repoUrl}`);
         const { chunks } = await ingestRepo(repoUrl);

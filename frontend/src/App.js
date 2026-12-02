@@ -1,17 +1,53 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
 import api from './api/axios';
 
+const SESSION_STORAGE_KEY = 'repo_explainer_session_v1';
+
+function loadSavedSession() {
+  try {
+    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
 export default function App() {
-  const [repoUrl, setRepoUrl] = useState('');
-  const [repoId, setRepoId] = useState(null);
+  const [saved] = useState(loadSavedSession);
+  const [repoUrl, setRepoUrl] = useState(saved.repoUrl || '');
+  const [repoId, setRepoId] = useState(saved.repoId || null);
   const [ingesting, setIngesting] = useState(false);
-  const [ingestInfo, setIngestInfo] = useState(null);
+  const [ingestInfo, setIngestInfo] = useState(saved.ingestInfo || null);
   const [ingestError, setIngestError] = useState('');
 
   const [question, setQuestion] = useState('');
   const [asking, setAsking] = useState(false);
-  const [chatHistory, setChatHistory] = useState([]); // { question, answer, sources }
+  const [chatHistory, setChatHistory] = useState(Array.isArray(saved.chatHistory) ? saved.chatHistory : []); // { question, answer, sources }
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        SESSION_STORAGE_KEY,
+        JSON.stringify({ repoUrl, repoId, ingestInfo, chatHistory })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [repoUrl, repoId, ingestInfo, chatHistory]);
+
+  const handleClearSession = () => {
+    setRepoUrl('');
+    setRepoId(null);
+    setIngestInfo(null);
+    setIngestError('');
+    setChatHistory([]);
+    try {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch {
+      // Ignore
+    }
+  };
 
   const handleIngest = async (e) => {
     e.preventDefault();
@@ -105,9 +141,29 @@ export default function App() {
           </p>
         )}
         {ingestInfo && (
-          <p style={{ color: '#16a34a', marginTop: 12, marginBottom: 0, fontSize: '0.9rem', fontWeight: 500 }}>
-            Successfully indexed {ingestInfo.totalChunks} code chunks into collection <code>{ingestInfo.repoId}</code>. You can now ask questions below!
-          </p>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginTop: 12 }}>
+            <p style={{ color: '#16a34a', margin: 0, fontSize: '0.9rem', fontWeight: 500 }}>
+              {ingestInfo.cached ? 'Loaded from cache: ' : 'Successfully indexed '}
+              {ingestInfo.totalChunks} code chunks into collection <code>{ingestInfo.repoId}</code>. You can now ask questions below!
+            </p>
+            <button
+              type="button"
+              onClick={handleClearSession}
+              style={{
+                padding: '6px 12px',
+                borderRadius: 6,
+                background: '#fff',
+                color: '#4b5563',
+                border: '1px solid #d1d5db',
+                fontSize: '0.82rem',
+                fontWeight: 500,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap'
+              }}
+            >
+              Clear Session
+            </button>
+          </div>
         )}
       </section>
 

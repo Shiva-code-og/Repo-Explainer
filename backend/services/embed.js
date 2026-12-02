@@ -41,6 +41,9 @@ function createInMemoryChromaClient() {
             if (!collections.has(name)) {
                 const records = new Map();
                 collections.set(name, {
+                    async count() {
+                        return records.size;
+                    },
                     async add({ ids, documents, metadatas }) {
                         const embeddings = await ef.generate(documents);
                         for (let i = 0; i < ids.length; i++) {
@@ -176,4 +179,16 @@ async function storeChunks(collectionName, chunks) {
     return collection;
 }
 
-module.exports = { storeChunks, embeddingFunction, chroma };
+async function getCollectionCount(collectionName) {
+    try {
+        const collection = await chroma.getOrCreateCollection({
+            name: collectionName,
+            embeddingFunction: embeddingFunction
+        });
+        return await collection.count();
+    } catch {
+        return 0;
+    }
+}
+
+module.exports = { storeChunks, getCollectionCount, embeddingFunction, chroma };
