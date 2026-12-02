@@ -5,6 +5,19 @@ const os = require('os');
 const { extractChunks } = require('./chunker');
 
 const SUPPORTED_EXTENSIONS = new Set(['.js', '.mjs', '.jsx', '.cjs', '.ts', '.tsx']);
+const DEPENDENCY_FILES = new Set([
+    'package.json',
+    'requirements.txt',
+    'pyproject.toml',
+    'Pipfile',
+    'go.mod',
+    'Cargo.toml',
+    'pom.xml',
+    'build.gradle',
+    'Gemfile',
+    'composer.json',
+    'tsconfig.json'
+]);
 const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'coverage', '.github', '.next']);
 
 function findSourceFiles(dir, baseDir = dir) {
@@ -20,9 +33,9 @@ function findSourceFiles(dir, baseDir = dir) {
             }
         } else if (entry.isFile()) {
             const ext = path.extname(entry.name).toLowerCase();
-            if (SUPPORTED_EXTENSIONS.has(ext)) {
+            if (SUPPORTED_EXTENSIONS.has(ext) || DEPENDENCY_FILES.has(entry.name)) {
                 const relativePath = path.relative(baseDir, fullPath).replace(/\\/g, '/');
-                files.push({ fullPath, relativePath });
+                files.push({ fullPath, relativePath, isDependency: DEPENDENCY_FILES.has(entry.name) });
             }
         }
     }
@@ -44,8 +57,21 @@ async function ingestRepo(repoUrl) {
         for (const file of files) {
             try {
                 const code = fs.readFileSync(file.fullPath, 'utf8');
-                const fileChunks = extractChunks(code, file.relativePath);
-                chunks.push(...fileChunks);
+                if (file.isDependency) {
+                    const lineCount = code.split('\n').length;
+                    chunks.push({
+                        filePath: file.relativePath,
+                        type: 'dependency',
+                        name: path.basename(file.relativePath),
+                        parentClassName: null,
+                        startLine: 1,
+                        endLine: lineCount,
+                        code: code.slice(0, 8000)
+                    });
+                } else {
+                    const fileChunks = extractChunks(code, file.relativePath);
+                    chunks.push(...fileChunks);
+                }
             } catch (err) {
                 console.warn(`Failed to parse file ${file.relativePath}:`, err.message);
             }
