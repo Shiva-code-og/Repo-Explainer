@@ -80,8 +80,17 @@ async function embedTexts(texts, taskType) {
             if (result.embeddings?.length !== texts.length) throw new Error('Incomplete embedding response');
             return result.embeddings.map(embedding => embedding.values);
         } catch (error) {
-            if (attempt >= 2 || ![429, 500, 502, 503, 504].includes(error.status)) throw error;
-            await sleep((1000 * 2 ** attempt) + Math.random() * 500);
+            if (attempt >= 5 || ![429, 500, 502, 503, 504].includes(error.status)) throw error;
+            if (error.status === 429) {
+                const match = error.message?.match(/retry in ([\d.]+)s/i) || error.message?.match(/"retryDelay"\s*:\s*"(\d+)s"/i);
+                const delay = match
+                    ? Math.ceil(parseFloat(match[1])) * 1000 + 2000
+                    : Math.min(60000, 15000 * (attempt + 1));
+                console.warn(`[429 Rate Limit] Waiting ${delay / 1000}s before retrying embedding batch...`);
+                await sleep(delay);
+            } else {
+                await sleep((1000 * 2 ** attempt) + Math.random() * 500);
+            }
         }
     }
 }
@@ -126,6 +135,7 @@ async function storeChunks(name, chunks, { revision = '' } = {}) {
                     filePath, type, name, parentClassName: parentClassName || '', startLine, endLine, generation
                 }))
             });
+            if (offset + 40 < chunks.length) await sleep(1500);
         }
     } catch (error) {
         await collection.delete({ where: { generation } }).catch(cleanupError => {
