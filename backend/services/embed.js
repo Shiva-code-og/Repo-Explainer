@@ -2,11 +2,14 @@ require('dotenv').config();
 const { randomUUID } = require('node:crypto');
 const { ChromaClient, CloudClient, ChromaNotFoundError } = require('chromadb');
 
+const postgres = process.env.DATABASE_URL?.trim()
+    ? require('./postgres').createPostgresStore()
+    : null;
 const persistent = Boolean(process.env.CHROMA_API_KEY || process.env.CHROMA_HOST);
 const embeddingVersion = 'local_v1';
 const maxMemoryIndexes = 6;
 
-const chroma = process.env.CHROMA_API_KEY
+const chroma = postgres ? null : process.env.CHROMA_API_KEY
     ? new CloudClient({ apiKey: process.env.CHROMA_API_KEY, tenant: process.env.CHROMA_TENANT, database: process.env.CHROMA_DATABASE })
     : persistent
         ? new ChromaClient({ host: process.env.CHROMA_HOST, port: Number(process.env.CHROMA_PORT) || 8000, ssl: process.env.CHROMA_SSL === 'true' })
@@ -120,6 +123,10 @@ async function embedTexts(texts) {
 const embeddingFunction = { generate: texts => embedTexts(texts) };
 
 async function getIndex(name) {
+    if (postgres) {
+        const index = await postgres.getIndex(name);
+        return index?.embeddingVersion === embeddingVersion ? index : null;
+    }
     let collection;
     try {
         collection = await chroma.getCollection({ name, embeddingFunction: null });
@@ -133,31 +140,43 @@ async function getIndex(name) {
         : null;
 }
 
+async function* buildBatches(chunks, generation) {
+    const deadline = Date.now() + 240000;
+    for (let offset = 0; offset < chunks.length; offset += 40) {
+        if (Date.now() > deadline) throw new Error('Indexing deadline exceeded');
+        const batch = chunks.slice(offset, offset + 40);
+        const documents = batch.map(chunk => chunk.code);
+        const embeddings = await embedTexts(
+            batch.map((chunk, i) => `${chunk.filePath} | ${chunk.type} ${chunk.name}\n${documents[i]}`)
+        );
+        yield {
+            ids: batch.map((_, index) => `${generation}-${offset + index}`),
+            documents,
+            embeddings,
+            metadatas: batch.map(({ filePath, type, name, parentClassName, startLine, endLine }) => ({
+                filePath, type, name, parentClassName: parentClassName || '', startLine, endLine, generation
+            }))
+        };
+    }
+}
+
 async function storeChunks(name, chunks, { revision = '' } = {}) {
+    const generation = randomUUID();
+    const metadata = { generation, revision, totalChunks: chunks.length, embeddingVersion };
+    const batches = buildBatches(chunks, generation);
+    if (postgres) {
+        if (!chunks.length) return (await postgres.getIndex(name))?.collection;
+        await postgres.publish(name, metadata, batches);
+        return (await postgres.getIndex(name)).collection;
+    }
+
     const collection = persistent
         ? await chroma.getOrCreateCollection({ name, embeddingFunction: null })
         : createMemoryCollection();
     if (!chunks.length) return collection;
 
-    const generation = randomUUID();
-    const deadline = Date.now() + 240000;
     try {
-        for (let offset = 0; offset < chunks.length; offset += 40) {
-            if (Date.now() > deadline) throw new Error('Indexing deadline exceeded');
-            const batch = chunks.slice(offset, offset + 40);
-            const documents = batch.map(chunk => chunk.code);
-            const embeddings = await embedTexts(
-                batch.map(chunk => `${chunk.filePath} | ${chunk.type} ${chunk.name}\n${chunk.code}`)
-            );
-            await collection.add({
-                ids: batch.map((_, index) => `${generation}-${offset + index}`),
-                documents,
-                embeddings,
-                metadatas: batch.map(({ filePath, type, name, parentClassName, startLine, endLine }) => ({
-                    filePath, type, name, parentClassName: parentClassName || '', startLine, endLine, generation
-                }))
-            });
-        }
+        for await (const batch of batches) await collection.add(batch);
     } catch (error) {
         if (persistent) await collection.delete({ where: { generation } }).catch(cleanupError => {
             console.error({ operation: 'remove incomplete index', name: cleanupError.name });
@@ -166,7 +185,7 @@ async function storeChunks(name, chunks, { revision = '' } = {}) {
     }
 
     // Publish only after all vectors exist. Keep earlier generations available to in-flight queries.
-    await collection.modify({ metadata: { generation, revision, totalChunks: chunks.length, embeddingVersion } });
+    await collection.modify({ metadata });
     if (!persistent) chroma.publish(name, collection);
     return collection;
 }
@@ -175,4 +194,6 @@ async function getCollectionCount(name) {
     return (await getIndex(name))?.totalChunks ?? 0;
 }
 
-module.exports = { storeChunks, getCollectionCount, getIndex, embedTexts, embeddingFunction, chroma, embeddingVersion };
+const indexStorage = postgres || chroma;
+
+module.exports = { indexStorage, storeChunks, getCollectionCount, getIndex, embedTexts, embeddingFunction, chroma, embeddingVersion };

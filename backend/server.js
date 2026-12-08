@@ -3,7 +3,7 @@ const express = require('express');
 const cors = require('cors');
 const path = require('node:path');
 const repoRoutes = require('./routes/repos');
-const { chroma } = require('./services/embed');
+const { indexStorage } = require('./services/embed');
 
 const app = express();
 const production = process.env.NODE_ENV === 'production';
@@ -21,7 +21,7 @@ app.use('/api', (_req, res) => res.status(404).json({ error: 'API endpoint not f
 app.get('/health', (_req, res) => res.json({ status: 'ok' }));
 app.get('/ready', async (_req, res) => {
     try {
-        await chroma.heartbeat();
+        await indexStorage.heartbeat();
         res.json({ status: 'ready' });
     } catch {
         res.status(503).json({ status: 'unavailable' });

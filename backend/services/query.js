@@ -14,6 +14,37 @@ const model = process.env.GEMINI_API_KEY?.trim()
     }, { timeout: 8000 })
     : null;
 
+const answers = new Map();
+const inFlight = new Map();
+const maxCachedAnswers = 200;
+
+async function generateAnswer(key, question, sources, revision) {
+    const cached = answers.get(key);
+    if (cached) {
+        answers.delete(key);
+        answers.set(key, cached);
+        return cached;
+    }
+    if (!inFlight.has(key)) {
+        const pending = (async () => {
+            try {
+                const { response } = await model.generateContent(JSON.stringify({ question, excerpts: sources }));
+                const answer = response.text().trim();
+                if (!answer) return null;
+                const result = { answer, sources, revision };
+                answers.set(key, result);
+                if (answers.size > maxCachedAnswers) answers.delete(answers.keys().next().value);
+                return result;
+            } catch (error) {
+                console.warn({ operation: 'generate answer', name: error.name, status: error.status });
+                return null;
+            }
+        })().finally(() => inFlight.delete(key));
+        inFlight.set(key, pending);
+    }
+    return inFlight.get(key);
+}
+
 function rankExcerpts(documents, metadatas, question, limit) {
     const terms = [...new Set(question.toLowerCase().match(/[a-z_$][\w$.-]{2,}/g) || [])];
     const hits = documents.flatMap((code, rank) => {
@@ -50,13 +81,9 @@ async function queryRepo(collectionName, question, limit = 8, index) {
     if (!sources.length) return empty;
 
     if (model) {
-        try {
-            const { response } = await model.generateContent(JSON.stringify({ question, excerpts: sources }));
-            const answer = response.text().trim();
-            if (answer) return { answer, sources, revision: index.revision };
-        } catch (error) {
-            console.warn({ operation: 'generate answer', name: error.name, status: error.status });
-        }
+        const key = JSON.stringify([collectionName, index.revision, index.generation, limit, question]);
+        const result = await generateAnswer(key, question, sources, index.revision);
+        if (result) return result;
     }
     const answer = model
         ? 'AI generation is currently unavailable. Open the matching code excerpts below.'
