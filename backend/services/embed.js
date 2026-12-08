@@ -7,8 +7,8 @@ const { ChromaClient, CloudClient, ChromaNotFoundError } = require('chromadb');
 const embedModel = new GoogleGenerativeAI(process.env.GEMINI_API_KEY)
     .getGenerativeModel({ model: 'gemini-embedding-001' }, { timeout: 20000 });
 const persistent = Boolean(process.env.CHROMA_API_KEY || process.env.CHROMA_HOST);
-if (process.env.NODE_ENV === 'production' && (!persistent || !process.env.GEMINI_API_KEY)) {
-    throw new Error('Production requires GEMINI_API_KEY and a persistent Chroma connection.');
+if (process.env.NODE_ENV === 'production' && !process.env.GEMINI_API_KEY) {
+    throw new Error('Production requires GEMINI_API_KEY.');
 }
 
 const chroma = process.env.CHROMA_API_KEY

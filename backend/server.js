@@ -8,8 +8,11 @@ const { chroma } = require('./services/embed');
 const app = express();
 const production = process.env.NODE_ENV === 'production';
 const port = process.env.PORT || 5000;
+const allowedOrigins = process.env.FRONTEND_ORIGIN
+    ? process.env.FRONTEND_ORIGIN.split(',').map(s => s.trim())
+    : true;
 app.disable('x-powered-by');
-app.use(cors({ origin: process.env.FRONTEND_ORIGIN || (!production && 'http://localhost:3000') }));
+app.use(cors({ origin: allowedOrigins }));
 app.use('/api', express.json({ limit: '16kb' }));
 app.use('/api', (_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 app.use('/api/repos', repoRoutes);
@@ -34,7 +37,7 @@ app.use((error, _req, res, _next) => {
 });
 
 if (require.main === module) {
-    const server = app.listen(port, () => console.log(`Repo Explainer listening on port ${port}`));
+    const server = app.listen(port, '0.0.0.0', () => console.log(`Repo Explainer listening on port ${port}`));
     for (const signal of ['SIGTERM', 'SIGINT']) {
         process.once(signal, () => {
             server.close();
