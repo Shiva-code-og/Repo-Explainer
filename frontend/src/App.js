@@ -1,281 +1,202 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import api from './api/axios';
+import './App.css';
 
-const SESSION_STORAGE_KEY = 'repo_explainer_session_v1';
+const storageKey = 'repo_explainer_session_v1';
+const prompts = ['How is this project structured?', 'Where does the application start?', 'Which dependencies does it use?'];
 
-function loadSavedSession() {
+function loadSession() {
   try {
-    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : {};
+    const saved = JSON.parse(localStorage.getItem(storageKey)) || {};
+    return {
+      repoUrl: typeof saved.repoUrl === 'string' ? saved.repoUrl : '',
+      index: saved.repoId ? { repoId: saved.repoId, repoUrl: saved.repoUrl, ...saved.ingestInfo } : null,
+      history: Array.isArray(saved.chatHistory) ? saved.chatHistory : []
+    };
   } catch {
-    return {};
+    return { repoUrl: '', index: null, history: [] };
   }
 }
 
-export default function App() {
-  const [saved] = useState(loadSavedSession);
-  const [repoUrl, setRepoUrl] = useState(saved.repoUrl || '');
-  const [repoId, setRepoId] = useState(saved.repoId || null);
-  const [ingesting, setIngesting] = useState(false);
-  const [ingestInfo, setIngestInfo] = useState(saved.ingestInfo || null);
-  const [ingestError, setIngestError] = useState('');
+function sourceUrl(repoUrl, revision, source) {
+  if (!/^https:\/\/github\.com\/[\w-]+\/[\w.-]+$/i.test(repoUrl || '') ||
+      !/^[a-f0-9]{40}$/i.test(revision || '') || source.type === 'overview') return null;
+  const path = source.filePath.split('/').map(encodeURIComponent).join('/');
+  return `${repoUrl}/blob/${revision}/${path}#L${source.startLine}-L${source.endLine}`;
+}
 
+function Sources({ entry, index }) {
+  if (!entry.sources?.length) return null;
+  return (
+    <div className="sources">
+      <h3>Retrieved excerpts</h3>
+      {entry.sources.map((source, position) => {
+        const url = sourceUrl(index?.repoUrl, entry.revision, source);
+        return (
+          <details key={position}>
+            <summary><span className="citation">{source.id || position + 1}</span> <code>{source.filePath}</code>
+              <span className="muted"> · lines {source.startLine}–{source.endLine}</span>
+            </summary>
+            {url && <a href={url} target="_blank" rel="noreferrer">Open on GitHub ↗</a>}
+            {source.code && <pre><code>{source.code}</code></pre>}
+          </details>
+        );
+      })}
+    </div>
+  );
+}
+
+export default function App() {
+  const [saved] = useState(loadSession);
+  const [repoUrl, setRepoUrl] = useState(saved.repoUrl);
+  const [index, setIndex] = useState(saved.index);
+  const [history, setHistory] = useState(saved.history);
   const [question, setQuestion] = useState('');
-  const [asking, setAsking] = useState(false);
-  const [chatHistory, setChatHistory] = useState(Array.isArray(saved.chatHistory) ? saved.chatHistory : []); // { question, answer, sources }
+  const [indexing, setIndexing] = useState(false);
+  const [pending, setPending] = useState('');
+  const [indexError, setIndexError] = useState('');
+  const [queryError, setQueryError] = useState('');
+  const [missingIndex, setMissingIndex] = useState(false);
+  const busy = indexing || Boolean(pending);
+  const messages = useRef(null);
+
+  useEffect(() => {
+    const panel = messages.current;
+    if (panel) panel.scrollTop = panel.scrollHeight;
+  }, [pending, history.length]);
 
   useEffect(() => {
     try {
-      localStorage.setItem(
-        SESSION_STORAGE_KEY,
-        JSON.stringify({ repoUrl, repoId, ingestInfo, chatHistory })
-      );
+      localStorage.setItem(storageKey, JSON.stringify({
+        repoUrl: index?.repoUrl || repoUrl,
+        repoId: index?.repoId,
+        ingestInfo: index,
+        chatHistory: history.slice(-12)
+      }));
     } catch {
-      // Ignore storage quota errors
+      // The workspace remains usable if browser storage is unavailable.
     }
-  }, [repoUrl, repoId, ingestInfo, chatHistory]);
+  }, [index, repoUrl, history]);
 
-  const handleClearSession = () => {
-    setRepoUrl('');
-    setRepoId(null);
-    setIngestInfo(null);
-    setIngestError('');
-    setChatHistory([]);
+  async function indexRepository(url, forceRefresh = false) {
+    if (!url?.trim() || busy) return;
+    setIndexing(true);
+    setIndexError('');
     try {
-      localStorage.removeItem(SESSION_STORAGE_KEY);
-    } catch {
-      // Ignore
+      const { data } = await api.post('/repos/ingest', { repoUrl: url.trim(), forceRefresh }, { timeout: 360000 });
+      if (data.repoId !== index?.repoId) {
+        setHistory([]);
+        setQuestion('');
+      }
+      setIndex(data);
+      setRepoUrl(data.repoUrl);
+      setQueryError('');
+      setMissingIndex(false);
+    } catch (error) {
+      setIndexError(error.response?.data?.error || 'Indexing did not respond. Try opening the repository again.');
+    } finally {
+      setIndexing(false);
     }
-  };
+  }
 
-  const handleIngest = async (e) => {
-    e.preventDefault();
-    if (!repoUrl.trim()) return;
-    setIngesting(true);
-    setIngestError('');
-    setIngestInfo(null);
-    setRepoId(null);
-    setChatHistory([]);
-
-    try {
-      const res = await api.post('/repos/ingest', { repoUrl });
-      setRepoId(res.data.repoId);
-      setIngestInfo(res.data);
-    } catch (err) {
-      setIngestError(err.response?.data?.error || 'Ingestion failed. Please check the repository URL and try again.');
-    }
-    setIngesting(false);
-  };
-
-  const handleAsk = async (e) => {
-    e.preventDefault();
-    if (!question.trim()) return;
-    setAsking(true);
-    const currentQuestion = question;
+  async function ask(value) {
+    const text = value.trim();
+    if (!index || busy || missingIndex || !text) return;
+    setPending(text);
     setQuestion('');
-
+    setQueryError('');
     try {
-      const res = await api.post('/repos/query', { repoId, question: currentQuestion });
-      setChatHistory(prev => [...prev, {
-        question: currentQuestion,
-        answer: res.data.answer,
-        sources: res.data.sources
-      }]);
-    } catch (err) {
-      setChatHistory(prev => [...prev, {
-        question: currentQuestion,
-        answer: `Error: ${err.response?.data?.error || 'Query failed'}`,
-        sources: []
-      }]);
+      const { data } = await api.post('/repos/query', { repoId: index.repoId, question: text });
+      setHistory(previous => [...previous, { question: text, ...data }]);
+    } catch (error) {
+      setQuestion(text);
+      setMissingIndex(error.response?.status === 404);
+      setQueryError(error.response?.data?.error || 'The request did not respond. Your question is ready to retry.');
+    } finally {
+      setPending('');
     }
-    setAsking(false);
-  };
+  }
+
+  function clearConversation() {
+    setHistory([]);
+    setQuestion('');
+    setQueryError('');
+  }
 
   return (
-    <div style={{ maxWidth: 900, margin: '40px auto', padding: '0 20px', fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif', color: '#1f2937' }}>
-      <header style={{ marginBottom: 30, borderBottom: '2px solid #e5e7eb', paddingBottom: 15 }}>
-        <h1 style={{ margin: 0, fontSize: '1.8rem', color: '#111827' }}>Repo Explainer</h1>
-        <p style={{ margin: '6px 0 0 0', color: '#6b7280', fontSize: '0.95rem' }}>
-          Semantic AST codebase indexing & AI-powered architectural explanations
-        </p>
+    <>
+      <header className="topbar">
+        <div className="brand"><span className="brand-icon" aria-hidden="true">&lt;/&gt;</span> Repo Explainer</div>
+        <a href="#repository">Repository</a>
       </header>
-
-      {/* Stage 1: Ingest */}
-      <section style={{ background: '#f9fafb', padding: '20px', borderRadius: 8, border: '1px solid #e5e7eb', marginBottom: 25 }}>
-        <h3 style={{ marginTop: 0, marginBottom: 12, fontSize: '1.05rem', color: '#374151' }}>1. Index Repository</h3>
-        <form onSubmit={handleIngest} style={{ display: 'flex', gap: 10 }}>
-          <input
-            value={repoUrl}
-            onChange={(e) => setRepoUrl(e.target.value)}
-            placeholder="https://github.com/username/repository"
-            style={{
-              flex: 1,
-              padding: '10px 14px',
-              borderRadius: 6,
-              border: '1px solid #d1d5db',
-              fontSize: '0.95rem',
-              outline: 'none'
-            }}
-          />
-          <button
-            type="submit"
-            disabled={ingesting || !repoUrl.trim()}
-            style={{
-              padding: '10px 20px',
-              borderRadius: 6,
-              background: ingesting ? '#9ca3af' : '#2563eb',
-              color: '#fff',
-              border: 'none',
-              fontWeight: 600,
-              cursor: ingesting ? 'not-allowed' : 'pointer'
-            }}
-          >
-            {ingesting ? 'Indexing Codebase...' : 'Ingest Repo'}
-          </button>
-        </form>
-
-        {ingestError && (
-          <p style={{ color: '#dc2626', marginTop: 12, marginBottom: 0, fontSize: '0.9rem', fontWeight: 500 }}>
-            {ingestError}
-          </p>
-        )}
-        {ingestInfo && (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginTop: 12 }}>
-            <p style={{ color: '#16a34a', margin: 0, fontSize: '0.9rem', fontWeight: 500 }}>
-              {ingestInfo.cached ? 'Loaded from cache: ' : 'Successfully indexed '}
-              {ingestInfo.totalChunks} code chunks into collection <code>{ingestInfo.repoId}</code>. You can now ask questions below!
-            </p>
-            <button
-              type="button"
-              onClick={handleClearSession}
-              style={{
-                padding: '6px 12px',
-                borderRadius: 6,
-                background: '#fff',
-                color: '#4b5563',
-                border: '1px solid #d1d5db',
-                fontSize: '0.82rem',
-                fontWeight: 500,
-                cursor: 'pointer',
-                whiteSpace: 'nowrap'
-              }}
-            >
-              Clear Session
-            </button>
-          </div>
-        )}
-      </section>
-
-      {/* Stage 2: Chat & Explanation */}
-      {repoId && (
-        <section>
-          <form onSubmit={handleAsk} style={{ display: 'flex', gap: 10, marginBottom: 30 }}>
-            <input
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              placeholder="Ask a question (e.g. 'Where is authentication handled and how does it work?')"
-              style={{
-                flex: 1,
-                padding: '12px 14px',
-                borderRadius: 6,
-                border: '1px solid #d1d5db',
-                fontSize: '0.95rem',
-                outline: 'none'
-              }}
-            />
-            <button
-              type="submit"
-              disabled={asking || !question.trim()}
-              style={{
-                padding: '12px 24px',
-                borderRadius: 6,
-                background: asking ? '#9ca3af' : '#059669',
-                color: '#fff',
-                border: 'none',
-                fontWeight: 600,
-                cursor: asking ? 'not-allowed' : 'pointer'
-              }}
-            >
-              {asking ? 'Thinking...' : 'Ask'}
+      <main className="workspace">
+        <aside className="repository panel" id="repository">
+          <h2>Repository</h2>
+          <form onSubmit={event => { event.preventDefault(); indexRepository(repoUrl); }}>
+            <label htmlFor="repo-url">Public GitHub URL</label>
+            <input id="repo-url" type="url" placeholder="https://github.com/owner/repo" value={repoUrl}
+              onChange={event => setRepoUrl(event.target.value)} autoComplete="off" maxLength={250} disabled={busy} required />
+            <button className="primary full" disabled={busy || !repoUrl.trim()}>
+              {indexing ? 'Indexing repository…' : 'Open repository'}
             </button>
           </form>
-
-          {asking && (
-            <div style={{ color: '#6b7280', fontSize: '0.95rem', marginBottom: 20, fontStyle: 'italic' }}>
-              Retrieving relevant code blocks and formulating explanation...
+          {indexError && <p role="alert" className="error">{indexError}</p>}
+          {indexing && <p role="status" className="muted">Cloning and indexing can take a few minutes.</p>}
+          {index && (
+            <div className="active-repo">
+              <p className="eyebrow">{missingIndex ? 'Index unavailable' : 'Active repository'}</p>
+              <strong>{index.repoUrl?.replace(/^https:\/\/(?:www\.)?github\.com\//i, '') || 'Repository'}</strong>
+              <p className="muted">{index.totalChunks?.toLocaleString()} excerpts{index.revision && ` · ${index.revision.slice(0, 7)}`}</p>
+              <button type="button" className="secondary full" disabled={busy || !index.repoUrl}
+                onClick={() => indexRepository(index.repoUrl, true)}>{missingIndex ? 'Rebuild index' : 'Refresh index'}</button>
             </div>
           )}
+        </aside>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
-            {chatHistory.map((entry, i) => (
-              <div
-                key={i}
-                style={{
-                  background: '#ffffff',
-                  border: '1px solid #e5e7eb',
-                  borderRadius: 8,
-                  padding: 20,
-                  boxShadow: '0 1px 3px rgba(0,0,0,0.05)'
-                }}
-              >
-                <div style={{ marginBottom: 14 }}>
-                  <span style={{ fontWeight: 700, color: '#4b5563', fontSize: '0.9rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Question</span>
-                  <p style={{ margin: '4px 0 0 0', fontSize: '1.05rem', fontWeight: 600, color: '#111827' }}>
-                    {entry.question}
-                  </p>
-                </div>
-
-                <div style={{ borderTop: '1px solid #f3f4f6', paddingTop: 14, marginBottom: 16 }}>
-                  <span style={{ fontWeight: 700, color: '#4b5563', fontSize: '0.9rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Explanation</span>
-                  <div style={{ color: '#374151', lineHeight: '1.7', fontSize: '0.98rem', marginTop: 6 }}>
-                    <ReactMarkdown>{entry.answer}</ReactMarkdown>
-                  </div>
-                </div>
-
-                {entry.sources && entry.sources.length > 0 && (
-                  <div style={{ marginTop: 16, borderTop: '1px solid #f3f4f6', paddingTop: 14 }}>
-                    <span style={{ fontWeight: 700, color: '#6b7280', fontSize: '0.85rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Referenced Source Files</span>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
-                      {entry.sources.map((src, j) => (
-                        <div
-                          key={j}
-                          style={{
-                            background: '#f8fafc',
-                            borderLeft: '4px solid #3b82f6',
-                            borderTop: '1px solid #e2e8f0',
-                            borderRight: '1px solid #e2e8f0',
-                            borderBottom: '1px solid #e2e8f0',
-                            padding: '10px 14px',
-                            borderRadius: '0 6px 6px 0',
-                            fontSize: '0.88rem'
-                          }}
-                        >
-                          <div style={{ fontWeight: 600, color: '#1e293b' }}>
-                            <code style={{ background: '#e2e8f0', padding: '2px 6px', borderRadius: 4, fontFamily: 'Consolas, Monaco, monospace' }}>
-                              {src.filePath}
-                            </code>
-                            {src.startLine && (
-                              <span style={{ color: '#64748b', marginLeft: 8 }}>
-                                lines {src.startLine}–{src.endLine}
-                              </span>
-                            )}
-                          </div>
-                          {src.name && (
-                            <div style={{ color: '#475569', marginTop: 4, fontSize: '0.83rem' }}>
-                              {src.type}: <strong>{src.parentClassName ? `${src.parentClassName}.${src.name}` : src.name}</strong>
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            ))}
+        <section className="conversation panel" aria-labelledby="workspace-title">
+          <div className="conversation-header">
+            <h1 id="workspace-title">Ask your codebase</h1>
+            {history.length > 0 && <button type="button" className="secondary" disabled={busy}
+              onClick={clearConversation}>Clear chat</button>}
           </div>
+          <div className="messages" ref={messages}>
+            {!history.length && !pending && (
+              <div className="empty">
+                <span className="empty-icon" aria-hidden="true">&lt;/&gt;</span>
+                <h2>{index ? 'What would you like to know?' : 'Start with a repository'}</h2>
+                <p>{index ? 'Ask about the code and open the excerpts behind the answer.' :
+                  'Open a public GitHub repository to get answers you can trace back to the code.'}</p>
+                {index && !missingIndex && <div className="suggestions">
+                  {prompts.map(prompt => <button type="button" key={prompt} className="secondary"
+                    disabled={busy} onClick={() => ask(prompt)}>{prompt}</button>)}
+                </div>}
+              </div>
+            )}
+            {history.map((entry, position) => (
+              <article key={position} className="exchange">
+                <p className="question">{entry.question}</p>
+                <div className="answer">
+                  <ReactMarkdown skipHtml disallowedElements={['img', 'a']} unwrapDisallowed>{entry.answer}</ReactMarkdown>
+                  <Sources entry={entry} index={index} />
+                </div>
+              </article>
+            ))}
+            {pending && <div className="exchange"><p className="question">{pending}</p>
+              <p role="status" className="muted">Searching the index and writing an answer…</p></div>}
+          </div>
+          <form className="composer" onSubmit={event => { event.preventDefault(); ask(question); }}>
+            {queryError && <p role="alert" className="error">{queryError}</p>}
+            <label htmlFor="question">Your question</label>
+            <div className="composer-row">
+              <textarea id="question" rows={2} maxLength={2000} value={question}
+                onChange={event => setQuestion(event.target.value)} disabled={!index || busy || missingIndex}
+                placeholder={index ? 'Ask about a file, feature, or implementation…' : 'Open a repository to start asking questions'} />
+              <button className="primary" disabled={!index || busy || missingIndex || !question.trim()}>Ask <span aria-hidden="true">↑</span></button>
+            </div>
+          </form>
         </section>
-      )}
-    </div>
+      </main>
+    </>
   );
 }

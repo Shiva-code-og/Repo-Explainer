@@ -1,8 +1,44 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import App from './App';
+import api from './api/axios';
 
-test('renders learn react link', () => {
+jest.mock('./api/axios', () => ({ post: jest.fn() }));
+jest.mock('react-markdown', () => ({ __esModule: true, default: ({ children }) => children }));
+
+beforeEach(() => {
+  localStorage.clear();
+  api.post.mockReset();
+});
+
+test('opens a repository, asks a question, and exposes its commit permalink', async () => {
+  const repoUrl = 'https://github.com/example/project';
+  const revision = 'a'.repeat(40);
+  api.post.mockResolvedValueOnce({ data: { repoUrl, repoId: 'repo_test', revision, totalChunks: 2 } });
+  api.post.mockResolvedValueOnce({ data: {
+    answer: 'The entry point is in src/index.js [1].',
+    revision,
+    sources: [{ id: 1, filePath: 'src/index.js', startLine: 1, endLine: 3, code: 'start();' }]
+  } });
+
   render(<App />);
-  const linkElement = screen.getByText(/learn react/i);
-  expect(linkElement).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Ask' })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Public GitHub URL'), { target: { value: repoUrl } });
+  fireEvent.click(screen.getByRole('button', { name: 'Open repository' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Where does the application start?' }));
+  expect(await screen.findByText('The entry point is in src/index.js [1].')).toBeInTheDocument();
+  fireEvent.click(screen.getByText('src/index.js'));
+  expect(screen.getByRole('link', { name: /open on github/i }))
+    .toHaveAttribute('href', `${repoUrl}/blob/${revision}/src/index.js#L1-L3`);
+});
+
+test('preserves a draft when its request fails', async () => {
+  const repoUrl = 'https://github.com/example/project';
+  localStorage.setItem('repo_explainer_session_v1', JSON.stringify({ repoUrl, repoId: 'repo_test' }));
+  api.post.mockRejectedValueOnce({ response: { status: 503, data: { error: 'Try again shortly.' } } });
+
+  render(<App />);
+  fireEvent.change(screen.getByLabelText('Your question'), { target: { value: 'How does it start?' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Try again shortly.');
+  expect(screen.getByLabelText('Your question')).toHaveValue('How does it start?');
 });

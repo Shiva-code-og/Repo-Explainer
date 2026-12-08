@@ -1,88 +1,77 @@
 const express = require('express');
-const router = express.Router();
+const { createHash } = require('node:crypto');
 const { ingestRepo } = require('../services/ingest');
-const { storeChunks, getCollectionCount } = require('../services/embed');
+const { storeChunks, getIndex } = require('../services/embed');
 const { queryRepo } = require('../services/query');
 
-// Helper to create a valid, consistent Chroma collection name from a repo URL
-function getCollectionName(repoUrl) {
-    // Normalize trailing slashes and .git suffix so cache hits work consistently
-    const normalized = repoUrl.trim().replace(/\/+$/, '').replace(/\.git$/i, '');
-    // Chroma collection names must be alphanumeric and 3-63 chars
-    const sanitized = normalized
-        .replace(/https?:\/\/(www\.)?github\.com\//, '')
-        .replace(/[^a-zA-Z0-9]/g, '_')
-        .slice(0, 60);
-    return `repo_${sanitized}`;
+const router = express.Router();
+let indexing = false;
+let queries = 0;
+
+function normalizeRepoUrl(value) {
+    const match = typeof value === 'string' && value.trim().match(
+        /^https:\/\/(?:www\.)?github\.com\/([a-z\d][a-z\d-]{0,38})\/([a-z\d_.-]{1,100})\/?$/i
+    );
+    const name = match && match[2].replace(/\.git$/i, '');
+    if (!name || name === '.' || name === '..') return null;
+    return `https://github.com/${match[1].toLowerCase()}/${name.toLowerCase()}`;
 }
 
-// 1. Ingest Route
-router.post('/ingest', async (req, res) => {
-    const { repoUrl, forceRefresh } = req.body;
+function serviceError(res, error, operation) {
+    if (error.statusCode) return res.status(error.statusCode).json({ error: error.message });
+    console.error({ operation, name: error.name, status: error.status });
+    return res.status(503).json({ error: 'A backend service is unavailable. Try again shortly.' });
+}
 
-    if (!repoUrl) {
-        return res.status(400).json({ error: 'repoUrl is required' });
+router.post('/ingest', async (req, res) => {
+    const repoUrl = normalizeRepoUrl(req.body?.repoUrl);
+    const forceRefresh = req.body?.forceRefresh ?? false;
+    if (!repoUrl || typeof forceRefresh !== 'boolean') {
+        return res.status(400).json({ error: 'Enter a public GitHub repository URL such as https://github.com/owner/repo.' });
+    }
+    if (indexing) {
+        return res.set('Retry-After', '10').status(429).json({ error: 'Indexing is busy. Try again shortly.' });
     }
 
+    const repoId = 'repo_v2_' + createHash('sha256').update(repoUrl).digest('hex').slice(0, 40);
+    indexing = true;
     try {
-        const collectionName = getCollectionName(repoUrl);
-
-        if (!forceRefresh) {
-            const cachedCount = await getCollectionCount(collectionName);
-            if (cachedCount > 0) {
-                console.log(`Cache hit for ${repoUrl} (${collectionName}, ${cachedCount} chunks)`);
-                return res.json({
-                    success: true,
-                    cached: true,
-                    message: 'Repository loaded from cache.',
-                    repoId: collectionName,
-                    totalChunks: cachedCount
-                });
-            }
+        const index = await getIndex(repoId);
+        if (index && !forceRefresh) {
+            return res.json({ success: true, cached: true, repoUrl, repoId, revision: index.revision, totalChunks: index.totalChunks });
         }
-
-        console.log(`Starting ingestion for: ${repoUrl}`);
-        const { chunks } = await ingestRepo(repoUrl);
-
-        if (chunks.length === 0) {
-            return res.status(400).json({ error: 'No parseable JavaScript files found in the repository.' });
+        const { chunks, revision } = await ingestRepo(repoUrl);
+        if (!chunks.length) {
+            return res.status(422).json({ error: 'No supported source or documentation files were found.' });
         }
-
-        console.log(`Embedding ${chunks.length} chunks into collection: ${collectionName}`);
-        await storeChunks(collectionName, chunks);
-
-        return res.json({
-            success: true,
-            message: 'Repository ingested and indexed successfully.',
-            repoId: collectionName,
-            totalChunks: chunks.length
-        });
+        await storeChunks(repoId, chunks, { revision });
+        return res.json({ success: true, cached: false, repoUrl, repoId, revision, totalChunks: chunks.length });
     } catch (error) {
-        console.error('Ingestion error:', error);
-        return res.status(500).json({ error: error.message || 'Failed to ingest repository.' });
+        return serviceError(res, error, 'ingest');
+    } finally {
+        indexing = false;
     }
 });
 
-// 2. Query Route
 router.post('/query', async (req, res) => {
-    const { repoId, question } = req.body;
-
-    if (!repoId || !question) {
-        return res.status(400).json({ error: 'Both repoId and question are required' });
+    const { repoId, question } = req.body || {};
+    if (typeof repoId !== 'string' || !/^repo_[a-zA-Z0-9_]{1,60}$/.test(repoId)
+        || typeof question !== 'string' || !question.trim() || question.length > 2000) {
+        return res.status(400).json({ error: 'Choose a repository and enter a question of up to 2,000 characters.' });
+    }
+    if (queries >= 4) {
+        return res.set('Retry-After', '5').status(429).json({ error: 'Question processing is busy. Try again shortly.' });
     }
 
+    queries++;
     try {
-        console.log(`Querying collection: ${repoId} with: "${question}"`);
-        const result = await queryRepo(repoId, question, 8);
-
-        return res.json({
-            success: true,
-            answer: result.answer,
-            sources: result.sources
-        });
+        const index = await getIndex(repoId);
+        if (!index) return res.status(404).json({ error: 'This index is unavailable. Index the repository again.' });
+        return res.json({ success: true, ...await queryRepo(repoId, question.trim(), 8, index) });
     } catch (error) {
-        console.error('Query error:', error);
-        return res.status(500).json({ error: error.message || 'Failed to query codebase.' });
+        return serviceError(res, error, 'query');
+    } finally {
+        queries--;
     }
 });
 

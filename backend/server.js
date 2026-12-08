@@ -1,23 +1,46 @@
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
+const path = require('node:path');
 const repoRoutes = require('./routes/repos');
+const { chroma } = require('./services/embed');
 
 const app = express();
-const PORT = process.env.PORT || 5000;
-
-// Middleware
-app.use(cors());
-app.use(express.json());
-
-// Routes
+const production = process.env.NODE_ENV === 'production';
+const port = process.env.PORT || 5000;
+app.disable('x-powered-by');
+app.use(cors({ origin: process.env.FRONTEND_ORIGIN || (!production && 'http://localhost:3000') }));
+app.use('/api', express.json({ limit: '16kb' }));
+app.use('/api', (_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 app.use('/api/repos', repoRoutes);
+app.use('/api', (_req, res) => res.status(404).json({ error: 'API endpoint not found.' }));
 
-// Health check endpoint
-app.get('/health', (req, res) => {
-    res.json({ status: 'ok', message: 'RAG Explainer Backend is running' });
+app.get('/health', (_req, res) => res.json({ status: 'ok' }));
+app.get('/ready', async (_req, res) => {
+    try {
+        await chroma.heartbeat();
+        res.json({ status: 'ready' });
+    } catch {
+        res.status(503).json({ status: 'unavailable' });
+    }
 });
 
-app.listen(PORT, () => {
-    console.log(`Server running on http://localhost:${PORT}`);
+if (production) app.use(express.static(path.join(__dirname, '../frontend/build')));
+app.use((error, _req, res, _next) => {
+    if (error.type === 'entity.too.large') return res.status(413).json({ error: 'Request body is too large.' });
+    if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON request.' });
+    console.error({ operation: 'request', name: error.name });
+    return res.status(500).json({ error: 'Unexpected server error.' });
 });
+
+if (require.main === module) {
+    const server = app.listen(port, () => console.log(`Repo Explainer listening on port ${port}`));
+    for (const signal of ['SIGTERM', 'SIGINT']) {
+        process.once(signal, () => {
+            server.close();
+            setTimeout(() => process.exit(1), 30000).unref();
+        });
+    }
+}
+
+module.exports = app;
