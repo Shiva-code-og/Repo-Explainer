@@ -69,7 +69,57 @@ function createMemoryStore() {
     };
 }
 
+const VECTOR_DIM = 2048;
+const STOPWORDS = new Set([
+    'the', 'is', 'are', 'was', 'were', 'be', 'been', 'being',
+    'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by', 'from', 'as',
+    'and', 'or', 'not', 'this', 'that', 'these', 'those', 'it', 'its',
+    'what', 'which', 'who', 'where', 'when', 'why', 'how', 'can', 'does', 'do', 'did'
+]);
+
+function tokenizeForVector(text) {
+    const normalized = text
+        .replace(/([a-z])([A-Z])/g, '$1 $2')
+        .toLowerCase();
+    const rawTokens = (normalized.match(/[a-z0-9_$]{2,}/g) || []).filter(t => !STOPWORDS.has(t));
+    const tokens = [];
+    for (let i = 0; i < rawTokens.length; i++) {
+        tokens.push(rawTokens[i]);
+        if (i + 1 < rawTokens.length) {
+            tokens.push(`${rawTokens[i]}_${rawTokens[i + 1]}`);
+        }
+    }
+    return tokens;
+}
+
+function hashEmbed(text) {
+    const vec = new Array(VECTOR_DIM).fill(0);
+    const counts = new Map();
+    for (const token of tokenizeForVector(text)) {
+        counts.set(token, (counts.get(token) || 0) + 1);
+    }
+    for (const [token, count] of counts) {
+        let h = 2166136261;
+        for (let i = 0; i < token.length; i++) {
+            h ^= token.charCodeAt(i);
+            h = Math.imul(h, 16777619);
+        }
+        const idx = (h >>> 0) % VECTOR_DIM;
+        const sign = (h & 1) ? 1 : -1;
+        vec[idx] += sign * (1 + Math.log(count));
+    }
+    let norm = 0;
+    for (let i = 0; i < VECTOR_DIM; i++) norm += vec[i] * vec[i];
+    norm = Math.sqrt(norm) || 1;
+    for (let i = 0; i < VECTOR_DIM; i++) vec[i] /= norm;
+    return vec;
+}
+
 async function embedTexts(texts, taskType) {
+    if (!texts.length) return [];
+    if (process.env.USE_GEMINI_EMBEDDINGS !== 'true') {
+        return texts.map(text => hashEmbed(text.slice(0, 8000)));
+    }
     const requests = texts.map(text => ({
         content: { parts: [{ text }] },
         ...(taskType && { taskType })
@@ -135,7 +185,7 @@ async function storeChunks(name, chunks, { revision = '' } = {}) {
                     filePath, type, name, parentClassName: parentClassName || '', startLine, endLine, generation
                 }))
             });
-            if (offset + 40 < chunks.length) await sleep(1500);
+            if (process.env.USE_GEMINI_EMBEDDINGS === 'true' && offset + 40 < chunks.length) await sleep(1500);
         }
     } catch (error) {
         await collection.delete({ where: { generation } }).catch(cleanupError => {
