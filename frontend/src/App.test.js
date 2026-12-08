@@ -42,3 +42,28 @@ test('preserves a draft when its request fails', async () => {
   expect(await screen.findByRole('alert')).toHaveTextContent('Try again shortly.');
   expect(screen.getByLabelText('Your question')).toHaveValue('How does it start?');
 });
+
+test('opens a shorthand repository and rebuilds an expired index without losing the question', async () => {
+  const repoUrl = 'https://github.com/example/project';
+  const index = { repoUrl, repoId: 'repo_test', totalChunks: 2 };
+  api.post.mockResolvedValueOnce({ data: index });
+  api.post.mockRejectedValueOnce({ response: { status: 404 } });
+  api.post.mockResolvedValueOnce({ data: { ...index, repoId: 'repo_rebuilt' } });
+
+  render(<App />);
+  fireEvent.change(screen.getByLabelText('Public GitHub URL'), { target: { value: 'example/project' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Open repository' }));
+  await screen.findByText('Indexed repository');
+  expect(api.post.mock.calls[0][1]).toEqual({ repoUrl, forceRefresh: false });
+
+  const question = screen.getByLabelText('Your question');
+  fireEvent.change(question, { target: { value: 'Where does it start?' } });
+  fireEvent.keyDown(question, { key: 'Enter', shiftKey: true });
+  expect(api.post).toHaveBeenCalledTimes(1);
+  fireEvent.keyDown(question, { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('button', { name: 'Rebuild and continue' }));
+  await screen.findByText('Indexed repository');
+  expect(api.post.mock.calls[2][1]).toEqual({ repoUrl, forceRefresh: true });
+  expect(question).toBeEnabled();
+  expect(question).toHaveValue('Where does it start?');
+});
