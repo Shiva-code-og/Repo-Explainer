@@ -2,11 +2,11 @@
 
 Open a public GitHub repository, ask questions about its implementation, and inspect the excerpts behind each answer. The workspace includes suggested questions, refresh controls, commit-specific GitHub links, and browser-local conversation history.
 
-The backend combines Tree-sitter symbols and overlapping source windows for JavaScript and TypeScript. It also indexes Markdown, common project manifests, and text windows for Python, Go, Rust, Java, C#, Ruby, PHP, and SQL. Gemini embeds the excerpts, Chroma retrieves vector candidates, and path and symbol matches help rerank those candidates before Gemini generates an answer.
+The backend combines Tree-sitter symbols and overlapping source windows for JavaScript and TypeScript. It also indexes Markdown, common project manifests, and text windows for Python, Go, Rust, Java, C#, Ruby, PHP, and SQL. The server indexes and searches excerpts using local code-aware vectors. Gemini generates explanations when available. If it is unavailable, the app still returns matching code excerpts.
 
 ## Local development
 
-Prerequisites are Node.js 22 or newer, Git, and a Gemini API key. Copy `backend/.env.example` to `backend/.env` and enter the key. Configure Chroma for persistent local indexes or leave both Chroma connection options unset to use an in-memory index during development.
+Prerequisites are Node.js 22 or newer and Git. A Gemini API key is optional. Copy `backend/.env.example` to `backend/.env` if you want to configure Gemini or persistent Chroma storage.
 
 Run the backend and frontend in separate terminals.
 
@@ -30,18 +30,18 @@ Build the frontend with `npm ci` and `npm run build` from `frontend`. Install ba
 
 | Setting | Purpose |
 | --- | --- |
-| `GEMINI_API_KEY` | Required server-side Gemini credentials |
+| `GEMINI_API_KEY` | Optional server-side credentials for AI explanations |
 | `GEMINI_CHAT_MODEL` | Optional generation model override |
 | `CHROMA_HOST`, `CHROMA_PORT`, `CHROMA_SSL` | Persistent self-hosted Chroma connection |
 | `CHROMA_API_KEY`, `CHROMA_TENANT`, `CHROMA_DATABASE` | Chroma Cloud connection, takes precedence over self-hosted Chroma |
 | `PORT` | HTTP port, defaults to 5000 |
 | `FRONTEND_ORIGIN` | Optional allowed browser origin when serving the frontend separately |
 
-Run one application replica behind a TLS reverse proxy or access gateway. The application shares public-repository indexes across users and relies on the gateway for authentication and per-user rate limits. Set the indexing request timeout to six minutes and give the clone temporary directory a disk quota. The process admits one indexing request and four queries concurrently. Use `GET /health` for liveness and `GET /ready` for Chroma connectivity.
+Run one application replica behind a TLS reverse proxy or access gateway. The application shares public-repository indexes across users and relies on the gateway for authentication and per-user rate limits. Set the indexing request timeout to six minutes and give the clone temporary directory a disk quota. The process admits one indexing request and four queries concurrently. Use `GET /health` for liveness and `GET /ready` to check index storage. With neither Chroma option configured, the process keeps up to six recently used repository indexes in memory. Restarts clear those indexes. Open the repository again to rebuild its index.
 
 Indexing uses a shallow default-branch clone and skips hidden paths, symlinks, common generated directories, and files over 256 KiB. It rejects repositories above 15,000 scanned entries or 1,500 excerpts. A successful build publishes the new generation together with its commit SHA. Refreshes keep the previous generation available to requests already reading it. Monitor Chroma storage and prune inactive generations during a maintenance window with the application stopped. Keep records whose `generation` equals the active value in collection metadata.
 
-Previously indexed repositories can still be queried by their existing IDs. Opening a repository builds a new generation with the current indexing and retrieval settings. Repository excerpts and questions are sent to Gemini. Recent conversations are stored in the current browser and can be removed with **Clear chat**.
+Open previously indexed repositories again to build an index with local vectors. When Gemini is configured, the server sends the question and matching excerpts to Gemini. Recent conversations are stored in the current browser and can be removed with **Clear chat**.
 
 ## Verification
 

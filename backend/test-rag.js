@@ -11,15 +11,11 @@ const { queryRepo } = require('./services/query');
 const app = require('./server');
 
 test('publishes complete generations and retains the prior snapshot when a batch fails', async t => {
-    let embeddingCalls = 0;
-    let failAt;
+    let rateLimited = false;
     t.mock.method(globalThis, 'fetch', async (url, options) => {
+        assert.match(String(url), /generateContent/);
+        if (rateLimited) return new Response('{}', { status: 429 });
         const request = JSON.parse(options.body);
-        if (String(url).includes('batchEmbedContents')) {
-            embeddingCalls++;
-            if (embeddingCalls === failAt) return new Response('{}', { status: 400 });
-            return Response.json({ embeddings: request.requests.map(() => ({ values: [1, 0] })) });
-        }
         const context = JSON.parse(request.contents[0].parts[0].text);
         assert.equal(context.excerpts[0].filePath, 'src/index.js');
         return Response.json({ candidates: [{ content: { parts: [{ text: 'The app starts here [1].' }] } }] });
@@ -31,16 +27,20 @@ test('publishes complete generations and retains the prior snapshot when a batch
     await storeChunks(name, [chunk], { revision: 'first' });
     const initial = await getIndex(name);
 
-    failAt = embeddingCalls + 2;
-    await assert.rejects(storeChunks(name, Array(41).fill(chunk), { revision: 'failed' }));
+    const brokenChunk = { ...chunk, get code() { throw new Error('Unreadable code'); } };
+    await assert.rejects(storeChunks(name, [...Array(40).fill(chunk), brokenChunk], { revision: 'failed' }), /Unreadable code/);
     assert.equal((await getIndex(name)).generation, initial.generation);
     assert.equal(await initial.collection.count(), 1);
 
     await storeChunks(name, [{ ...chunk, code: 'startAgain();' }], { revision: 'second' });
-    const latest = await queryRepo(name, 'Where does it start?');
+    const latest = await queryRepo(name, 'Where is src/index.js?');
     assert.equal(latest.revision, 'second');
     assert.equal(latest.sources[0].code, 'startAgain();');
-    assert.equal((await queryRepo(name, 'Where does it start?', 8, initial)).sources[0].code, 'start();');
+    assert.equal((await queryRepo(name, 'Where is src/index.js?', 8, initial)).sources[0].code, 'start();');
+    rateLimited = true;
+    const fallback = await queryRepo(name, 'Where is src/index.js?');
+    assert.match(fallback.answer, /AI generation is currently unavailable/);
+    assert.equal(fallback.sources[0].code, 'startAgain();');
 });
 
 test('rejects invalid repository input and returns 404 for a missing index', async t => {

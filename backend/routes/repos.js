@@ -1,7 +1,7 @@
 const express = require('express');
 const { createHash } = require('node:crypto');
 const { ingestRepo } = require('../services/ingest');
-const { storeChunks, getIndex } = require('../services/embed');
+const { storeChunks, getIndex, embeddingVersion } = require('../services/embed');
 const { queryRepo } = require('../services/query');
 
 const router = express.Router();
@@ -33,7 +33,7 @@ router.post('/ingest', async (req, res) => {
         return res.set('Retry-After', '10').status(429).json({ error: 'Indexing is busy. Try again shortly.' });
     }
 
-    const repoId = 'repo_v2_' + createHash('sha256').update(repoUrl).digest('hex').slice(0, 40);
+    const repoId = 'repo_' + embeddingVersion + '_' + createHash('sha256').update(repoUrl).digest('hex').slice(0, 40);
     indexing = true;
     try {
         const index = await getIndex(repoId);

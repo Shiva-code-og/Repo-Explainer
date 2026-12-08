@@ -52,13 +52,14 @@ async function collectChunks(root) {
 
             const name = entry.name.toLowerCase();
             const ext = path.extname(name);
-            if (!astExtensions.has(ext) && !textExtensions.has(ext) && !configFiles.has(name)) continue;
+            const documentation = name === 'readme' || ext === '.md';
+            if (!astExtensions.has(ext) && !textExtensions.has(ext) && !configFiles.has(name) && !documentation) continue;
             if ((await fs.stat(fullPath)).size > 256 * 1024) continue;
             const code = await fs.readFile(fullPath, 'utf8');
             if (code.includes('\0')) continue;
 
             const filePath = path.relative(root, fullPath).split(path.sep).join('/');
-            const type = ext === '.md' ? 'documentation' : configFiles.has(name) ? 'dependency' : 'module';
+            const type = documentation ? 'documentation' : configFiles.has(name) ? 'dependency' : 'module';
             if (astExtensions.has(ext)) {
                 for (const symbol of extractChunks(code, filePath)) {
                     chunks.push(...splitLines(symbol.code, symbol));
